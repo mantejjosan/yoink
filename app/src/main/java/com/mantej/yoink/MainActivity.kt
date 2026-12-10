@@ -13,6 +13,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -107,7 +108,7 @@ fun YoinkApp(incoming: Uri?) {
                 src = withContext(Dispatchers.IO) { openSrc(ctx, uri) }
                 range = ""; status = ""
                 if (!custom) outDir = sourceDir(ctx, uri) ?: fallbackDir()
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 status = "couldn't open that one. ${e.message ?: ""}"
             } finally { busy = false }
         }
@@ -120,21 +121,24 @@ fun YoinkApp(incoming: Uri?) {
         if (u != null) runCatching { docIdToFile(DocumentsContract.getTreeDocumentId(u)) }.getOrNull()?.let { outDir = it; custom = true }
     }
 
+    fun say(m: String) { status = m; Toast.makeText(ctx, m, Toast.LENGTH_LONG).show() }
+
     fun export() {
         val s = src ?: return
         if (!Environment.isExternalStorageManager()) {
             ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
-            status = "allow all-files access, come back, hit it again."
+            say("allow all-files access, come back, hit it again.")
             return
         }
         val pages = try { parseRanges(range, s.pages) } catch (e: IllegalArgumentException) {
-            status = e.message ?: "that range is off."; return
+            say(e.message ?: "that range is off."); return
         }
         scope.launch {
-            busy = true; status = ""
-            try {
-                status = withContext(Dispatchers.IO) { doExport(ctx, s, pages, fmt, outDir ?: fallbackDir()) }
-            } catch (e: Exception) { status = "failed: ${e.message}" } finally { busy = false }
+            busy = true; status = "working..."
+            val msg = try {
+                withContext(Dispatchers.IO) { doExport(ctx, s, pages, fmt, outDir ?: fallbackDir()) }
+            } catch (t: Throwable) { "failed: ${t::class.simpleName}: ${t.message}" }
+            say(msg); busy = false
         }
     }
 
@@ -204,15 +208,15 @@ fun YoinkApp(incoming: Uri?) {
                         TextButton(onClick = { pickDir.launch(null) }) { Text("change", color = Lipstick) }
                     }
                     Spacer(Modifier.height(24.dp))
+                    if (status.isNotEmpty()) {
+                        Text(status, color = Champ, fontSize = 13.sp, lineHeight = 19.sp)
+                        Spacer(Modifier.height(14.dp))
+                    }
                     Button(
                         onClick = { export() }, enabled = !busy, shape = RoundedCornerShape(50),
                         colors = ButtonDefaults.buttonColors(containerColor = Lipstick, contentColor = Bg, disabledContainerColor = Wine, disabledContentColor = Champ),
                         modifier = Modifier.fillMaxWidth().height(58.dp)
                     ) { Text(if (busy) "..." else "yoink it", fontSize = 18.sp, fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic) }
-                }
-                if (status.isNotEmpty()) {
-                    Spacer(Modifier.height(18.dp))
-                    Text(status, color = Champ, fontSize = 13.sp, lineHeight = 19.sp)
                 }
                 Spacer(Modifier.height(40.dp))
                 Text("nothing leaves your phone.", color = Line, fontSize = 11.sp, letterSpacing = 1.sp)
@@ -358,6 +362,7 @@ fun doExport(ctx: Context, s: Src, pages: List<Int>, fmt: String, dir: File): St
             }
         } finally { r.close() }
     }
+    written.forEach { check(File(it).let { f -> f.exists() && f.length() > 0 }) { "nothing got written to $it" } }
     MediaScannerConnection.scanFile(ctx, written.toTypedArray(), null, null)
-    return "done. ${pages.size} page${if (pages.size == 1) "" else "s"} yoinked into ${dir.path.removePrefix("/storage/emulated/0/")}"
+    return "done. ${pages.size} page${if (pages.size == 1) "" else "s"} -> ${written.first().removePrefix("/storage/emulated/0/")}"
 }
